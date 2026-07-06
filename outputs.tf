@@ -1,51 +1,91 @@
-output "eventhub_identities" {
-  description = "The identities of the Event Hubs"
+output "consumer_group_ids" {
+  description = "Map of namespace/hub/group composite key to consumer group id."
+  value       = { for k, v in azurerm_eventhub_consumer_group.this : k => v.id }
+}
+
+output "hub_authorization_rule_ids" {
+  description = "Map of namespace/hub/rule composite key to hub authorization rule id."
+  value       = { for k, v in azurerm_eventhub_authorization_rule.this : k => v.id }
+}
+
+output "hub_authorization_rule_primary_connection_strings" {
+  description = "Map of namespace/hub/rule composite key to the rule's primary connection string."
+  value       = { for k, v in azurerm_eventhub_authorization_rule.this : k => v.primary_connection_string }
+  sensitive   = true
+}
+
+output "hub_ids" {
+  description = "Map of namespace/hub composite key to event hub id."
+  value       = { for k, v in azurerm_eventhub.this : k => v.id }
+}
+
+output "hub_ids_zipmap" {
+  description = "Map of namespace/hub composite key to a { name, id } object, for passing where both are needed together."
+  value       = { for k, v in azurerm_eventhub.this : k => { name = v.name, id = v.id } }
+}
+
+output "hub_partition_ids" {
+  description = "Map of namespace/hub composite key to the hub's partition ids."
+  value       = { for k, v in azurerm_eventhub.this : k => v.partition_ids }
+}
+
+output "namespace_authorization_rule_ids" {
+  description = "Map of namespace/rule composite key to namespace authorization rule id."
+  value       = { for k, v in azurerm_eventhub_namespace_authorization_rule.this : k => v.id }
+}
+
+output "namespace_authorization_rule_primary_connection_strings" {
+  description = "Map of namespace/rule composite key to the rule's primary connection string."
+  value       = { for k, v in azurerm_eventhub_namespace_authorization_rule.this : k => v.primary_connection_string }
+  sensitive   = true
+}
+
+output "namespace_disaster_recovery_config_ids" {
+  description = "Map of namespace name to its disaster recovery config id, when one is set."
+  value       = { for k, v in azurerm_eventhub_namespace_disaster_recovery_config.this : k => v.id }
+}
+
+output "namespace_identities" {
+  description = "Map of namespace name to its identity { principal_id, tenant_id } when one is set (for role assignments)."
   value = {
-    for key, value in azurerm_eventhub_namespace.eventhubs : key =>
-    length(value.identity) > 0 ? {
-      type         = try(value.identity[0].type, null)
-      principal_id = try(value.identity[0].principal_id, null)
-      tenant_id    = try(value.identity[0].tenant_id, null)
-      } : {
-      type         = null
-      principal_id = null
-      tenant_id    = null
-    }
+    for k, v in azurerm_eventhub_namespace.this : k => try({
+      principal_id = v.identity[0].principal_id
+      tenant_id    = v.identity[0].tenant_id
+    }, null)
   }
 }
 
-output "eventhub_ids" {
-  description = "The IDs of the Dev Centers"
-  value       = { for ev in azurerm_eventhub_namespace.eventhubs : ev.name => ev.id }
+output "namespace_ids" {
+  description = "Map of namespace name to its resource id."
+  value       = { for k, v in azurerm_eventhub_namespace.this : k => v.id }
 }
 
-output "eventhub_namespace_names" {
-  description = "The default name of the Dev Centers"
-  value       = { for ev in azurerm_eventhub_namespace.eventhubs : ev.name => ev.name }
+output "namespace_ids_zipmap" {
+  description = "Map of namespace name to a { name, id } object, for passing where both are needed together."
+  value       = { for k, v in azurerm_eventhub_namespace.this : k => { name = v.name, id = v.id } }
 }
 
-output "eventhub_root_manage_shared_access_keys" {
-  description = "RootManageSharedAccessKey values for each Event Hub Namespace"
-  value = {
-    for ev in azurerm_eventhub_namespace.eventhubs : ev.name => {
-      default_primary_connection_string         = ev.default_primary_connection_string
-      default_primary_connection_string_alias   = ev.default_primary_connection_string_alias
-      default_primary_key                       = ev.default_primary_key
-      default_secondary_connection_string       = ev.default_secondary_connection_string
-      default_secondary_connection_string_alias = ev.default_secondary_connection_string_alias
-      default_secondary_key                     = ev.default_secondary_key
-    }
-  }
+output "namespace_names" {
+  description = "The namespace names."
+  value       = keys(azurerm_eventhub_namespace.this)
 }
 
-output "eventhubs" {
-  description = "Details of the created Event Hubs (id, partition_ids, name, etc.)"
-  # This output only exists for Event Hubs actually created (where create_eventhub = true).
-  value = {
-    for name, eh in azurerm_eventhub.eventhubs : name => {
-      id            = eh.id
-      partition_ids = eh.partition_ids
-      name          = eh.name
-    }
-  }
+output "resource_group_name" {
+  description = "Resource group name parsed from resource_group_id."
+  value       = local.rg_name
+}
+
+output "schema_group_ids" {
+  description = "Map of namespace/group composite key to schema group id."
+  value       = { for k, v in azurerm_eventhub_namespace_schema_group.this : k => v.id }
+}
+
+output "subscription_id" {
+  description = "Subscription id parsed from resource_group_id."
+  value       = local.rg.subscription_id
+}
+
+output "tags" {
+  description = "The base tags applied to the namespaces."
+  value       = var.tags
 }

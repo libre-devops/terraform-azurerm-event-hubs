@@ -1,124 +1,114 @@
+<!--
+  Keep the title and badges OUTSIDE the centered <div>: the Terraform Registry's markdown renderer
+  does not parse markdown inside an HTML block, so a # heading or [![badge]] in the div renders as
+  literal text on the registry. Only the logo (HTML) goes in the div.
+-->
+<div align="center">
+  <a href="https://libredevops.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://libredevops.org/assets/libre-devops-white.png">
+      <img alt="Libre DevOps" src="https://libredevops.org/assets/libre-devops-black.png" width="300">
+    </picture>
+  </a>
+</div>
+
+# Terraform Azure Event Hubs
+
+Azure Event Hubs namespaces keyed by name, with hubs, consumer groups, authorization rules, and
+schema groups nested per namespace, Entra ID first.
+
+[![CI](https://github.com/libre-devops/terraform-azurerm-event-hubs/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azurerm-event-hubs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azurerm-event-hubs?sort=semver&label=release)](https://github.com/libre-devops/terraform-azurerm-event-hubs/releases/latest)
+[![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
+[![License](https://img.shields.io/github/license/libre-devops/terraform-azurerm-event-hubs)](./LICENSE)
+
+---
+
+## Overview
+
+Event Hubs is the estate's streaming front door, and its quirks are all sku and auth shaped. The
+module folds the family (namespace, hubs, consumer groups, authorization rules at both scopes,
+schema groups, capture, CMK, geo-DR pairing) into one map with the quirks validated:
+
+- **Entra ID first**: `local_authentication_enabled` defaults to false, so SAS is off and
+  clients use the Event Hubs data-plane roles. Authorization rules are SAS credentials, so
+  defining any without flipping local auth on for that namespace fails the plan, not the apply;
+  a `check` keeps SAS-enabled namespaces visible.
+- **Sku rules at plan time**: Basic gets no extra consumer groups, no capture, no schema
+  registry, and one day retention; auto-inflate is Standard only; Premium capacity is 1, 2, 4,
+  8, or 16 processing units; compaction (`retention_description`) needs Premium or a dedicated
+  cluster; `manage` rules must also `listen` and `send`. All validated before Azure gets a say.
+- **Nested maps, composite keys**: hubs live under their namespace, consumer groups and rules
+  under their hub, flattened onto `namespace/hub/child` keys for addressing and outputs.
+- **Capture, schema registry, CMK, and geo-DR** are typed optionals: capture defaults to Avro
+  every five minutes with the standard archive name format; schema groups default to
+  Avro/Forward; customer managed keys validate that an identity exists to reach the vault.
+- Secure defaults elsewhere: TLS 1.2 minimum, network rulesets defaulting to Deny with trusted
+  services allowed when supplied, and an open-namespace `check` when public access has no
+  ruleset.
+
+The resource group is passed by id and parsed. All attributes are exported, including the
+sensitive rule connection strings and `*_ids_zipmap` maps for composition.
+
+## Usage
+
 ```hcl
-########################################
-# azurerm_eventhub_namespace
-########################################
+module "event_hubs" {
+  source  = "libre-devops/event-hubs/azurerm"
+  version = "~> 4.0"
 
-resource "azurerm_eventhub_namespace" "eventhubs" {
-  # Create a namespace for each entry in var.eventhubs
-  for_each                      = { for eh in var.eventhubs : eh.namespace_name => eh }
-  location                      = each.value.location
-  name                          = each.value.namespace_name
-  resource_group_name           = each.value.rg_name
-  tags                          = each.value.tags
-  sku                           = title(each.value.sku)
-  capacity                      = each.value.capacity
-  auto_inflate_enabled          = each.value.auto_inflate_enabled
-  dedicated_cluster_id          = each.value.dedicated_cluster_id
-  maximum_throughput_units      = each.value.maximum_throughput_units
-  local_authentication_enabled  = each.value.local_authentication_enabled
-  public_network_access_enabled = each.value.public_network_access_enabled
+  resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
+  location          = "uksouth"
+  tags              = module.tags.tags
 
-  dynamic "network_rulesets" {
-    for_each = each.value.network_rulesets != null ? [each.value.network_rulesets] : []
-    content {
-      default_action                 = try(network_rulesets.value.default_action, null)
-      public_network_access_enabled  = try(network_rulesets.value.public_network_access_enabled, null)
-      trusted_service_access_enabled = try(network_rulesets.value.trusted_service_access_enabled, null)
+  namespaces = {
+    "evhns-ldo-uks-prd-001" = {
+      auto_inflate_enabled     = true
+      maximum_throughput_units = 10
 
-      dynamic "virtual_network_rule" {
-        for_each = network_rulesets.value.virtual_network_rule != null ? network_rulesets.value.virtual_network_rule : []
-        content {
-          subnet_id                                       = virtual_network_rule.value.subnet_id
-          ignore_missing_virtual_network_service_endpoint = try(virtual_network_rule.value.ignore_missing_virtual_network_service_endpoint, null)
+      identity = {}
+
+      network_rulesets = {
+        ip_rules = [{ ip_mask = "203.0.113.0/24" }]
+      }
+
+      hubs = {
+        "evh-ldo-uks-prd-001" = {
+          partition_count   = 4
+          message_retention = 3
+
+          consumer_groups = {
+            "cgrp-telemetry-processor" = { user_metadata = "Stream analytics ingestion path" }
+          }
         }
       }
 
-      dynamic "ip_rule" {
-        for_each = network_rulesets.value.ip_rule != null ? network_rulesets.value.ip_rule : []
-        content {
-          ip_mask = ip_rule.value.ip_mask
-          action  = try(ip_rule.value.action, null)
-        }
-      }
-    }
-  }
-
-  # Identity blocks
-  dynamic "identity" {
-    for_each = each.value.identity_type == "SystemAssigned" ? [each.value.identity_type] : []
-    content {
-      type = each.value.identity_type
-    }
-  }
-
-  dynamic "identity" {
-    for_each = each.value.identity_type == "SystemAssigned, UserAssigned" ? [each.value.identity_type] : []
-    content {
-      type         = each.value.identity_type
-      identity_ids = try(each.value.identity_ids, [])
-    }
-  }
-
-  dynamic "identity" {
-    for_each = each.value.identity_type == "UserAssigned" ? [each.value.identity_type] : []
-    content {
-      type         = each.value.identity_type
-      identity_ids = length(try(each.value.identity_ids, [])) > 0 ? each.value.identity_ids : []
-    }
-  }
-}
-
-########################################
-# azurerm_eventhub
-########################################
-
-resource "azurerm_eventhub" "eventhubs" {
-  # Create an Event Hub only if `create_eventhub` is true
-  for_each = {
-    for eh in var.eventhubs :
-    eh.namespace_name => eh
-    if eh.create_eventhub == true
-  }
-
-  # Basic config
-  name              = try(each.value.eventhub_name, each.key) # fallback to namespace name if not provided
-  namespace_id      = azurerm_eventhub_namespace.eventhubs[each.key].id
-  partition_count   = try(each.value.partition_count, 2)   # default to 2
-  message_retention = try(each.value.message_retention, 1) # default to 1 day
-
-  # If `capture_description` is present, build a capture_description block
-  dynamic "capture_description" {
-    for_each = each.value.capture_description != null ? [each.value.capture_description] : []
-    content {
-      enabled             = try(capture_description.value.enabled, false)
-      encoding            = try(capture_description.value.encoding, null)
-      interval_in_seconds = try(capture_description.value.interval_in_seconds, null)
-      size_limit_in_bytes = try(capture_description.value.size_limit_in_bytes, null)
-      skip_empty_archives = try(capture_description.value.skip_empty_archives, false)
-
-      # Nested destination block within capture_description
-      dynamic "destination" {
-        for_each = capture_description.value.destination != null ? [capture_description.value.destination] : []
-        content {
-          name                = destination.value.name
-          storage_account_id  = destination.value.storage_account_id
-          blob_container_name = destination.value.blob_container_name
-          archive_name_format = destination.value.archive_name_format
-        }
+      schema_groups = {
+        "schemas-telemetry" = {}
       }
     }
   }
 }
 ```
+
+The `examples/minimal` stack is one namespace and one hub on pure defaults; `examples/complete`
+exercises the full surface: auto-inflate, identity, a Deny ruleset with trusted services,
+consumer groups, capture into a real storage container, a schema group, and a second namespace
+demonstrating the SAS path with namespace and hub scoped authorization rules.
+
+<!-- BEGIN_TF_DOCS -->
 ## Requirements
 
-No requirements.
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
 
 ## Providers
 
 | Name | Version |
 |------|---------|
-| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | n/a |
+| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 4.0.0, < 5.0.0 |
 
 ## Modules
 
@@ -128,21 +118,43 @@ No modules.
 
 | Name | Type |
 |------|------|
-| [azurerm_eventhub.eventhubs](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub) | resource |
-| [azurerm_eventhub_namespace.eventhubs](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace) | resource |
+| [azurerm_eventhub.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub) | resource |
+| [azurerm_eventhub_authorization_rule.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_authorization_rule) | resource |
+| [azurerm_eventhub_consumer_group.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_consumer_group) | resource |
+| [azurerm_eventhub_namespace.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace) | resource |
+| [azurerm_eventhub_namespace_authorization_rule.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace_authorization_rule) | resource |
+| [azurerm_eventhub_namespace_customer_managed_key.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace_customer_managed_key) | resource |
+| [azurerm_eventhub_namespace_disaster_recovery_config.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace_disaster_recovery_config) | resource |
+| [azurerm_eventhub_namespace_schema_group.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_namespace_schema_group) | resource |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
-| <a name="input_eventhubs"></a> [eventhubs](#input\_eventhubs) | List of Eventhubs to create | <pre>list(object({<br/>    namespace_name                = string<br/>    location                      = optional(string, "uksouth")<br/>    rg_name                       = string<br/>    tags                          = optional(map(string))<br/>    identity_type                 = optional(string)<br/>    identity_ids                  = optional(list(string))<br/>    sku                           = optional(string)<br/>    capacity                      = optional(number)<br/>    auto_inflate_enabled          = optional(bool)<br/>    dedicated_cluster_id          = optional(string)<br/>    maximum_throughput_units      = optional(number)<br/>    local_authentication_enabled  = optional(bool)<br/>    public_network_access_enabled = optional(bool)<br/>    minimum_tls_version           = optional(string)<br/>    network_rulesets = optional(object({<br/>      default_action                 = optional(string)<br/>      public_network_access_enabled  = optional(bool)<br/>      trusted_service_access_enabled = optional(bool)<br/>      virtual_network_rule = optional(list(object({<br/>        subnet_id                                       = string<br/>        ignore_missing_virtual_network_service_endpoint = optional(bool)<br/>      })))<br/>      ip_rule = optional(list(object({<br/>        ip_mask = string<br/>        action  = optional(string)<br/>      })))<br/>    }))<br/><br/>    create_eventhub   = optional(bool, true)<br/>    eventhub_name     = optional(string)<br/>    partition_count   = optional(number)<br/>    message_retention = optional(string)<br/><br/>    capture_description = optional(object({<br/>      enabled             = optional(bool)<br/>      encoding            = optional(string)<br/>      interval_in_seconds = optional(number)<br/>      size_limit_in_bytes = optional(number)<br/>      skip_empty_archives = optional(bool)<br/>      destination = optional(object({<br/>        name                = optional(string, "EventHubArchive.AzureBlockBlob")<br/>        storage_account_id  = string<br/>        blob_container_name = string<br/>        archive_name_format = string<br/>      }))<br/>    }))<br/>  }))</pre> | n/a | yes |
+| <a name="input_location"></a> [location](#input\_location) | Azure region for the namespaces. | `string` | n/a | yes |
+| <a name="input_namespaces"></a> [namespaces](#input\_namespaces) | Event Hubs namespaces keyed by name, each carrying its hubs, consumer groups, authorization<br/>rules, and schema groups as nested maps keyed by name.<br/><br/>AUTH POSTURE: local\_authentication\_enabled defaults to FALSE, so SAS is off and clients<br/>authenticate with Entra ID (grant senders/receivers the Azure Event Hubs Data Sender or<br/>Data Receiver role). Authorization rules (SAS) at either level require flipping it to true,<br/>validated at plan time so the contradiction cannot deploy.<br/><br/>SKU RULES (validated): Basic allows no extra consumer groups (only $Default), no capture, no<br/>schema groups, and one day retention. auto\_inflate is Standard only. Premium capacity is<br/>1, 2, 4, 8, or 16 processing units. retention\_description (compaction) needs Premium or a<br/>dedicated cluster. | <pre>map(object({<br/>    sku      = optional(string, "Standard")<br/>    capacity = optional(number, 1)<br/>    tags     = optional(map(string))<br/><br/>    auto_inflate_enabled     = optional(bool, false)<br/>    maximum_throughput_units = optional(number)<br/>    dedicated_cluster_id     = optional(string)<br/><br/>    local_authentication_enabled  = optional(bool, false)<br/>    minimum_tls_version           = optional(string, "1.2")<br/>    public_network_access_enabled = optional(bool, true)<br/><br/>    identity = optional(object({<br/>      type         = optional(string, "SystemAssigned")<br/>      identity_ids = optional(set(string))<br/>    }))<br/><br/>    network_rulesets = optional(object({<br/>      default_action                 = optional(string, "Deny")<br/>      public_network_access_enabled  = optional(bool, true)<br/>      trusted_service_access_enabled = optional(bool, true)<br/>      ip_rules = optional(list(object({<br/>        ip_mask = string<br/>        action  = optional(string, "Allow")<br/>      })), [])<br/>      virtual_network_rules = optional(list(object({<br/>        subnet_id                                       = string<br/>        ignore_missing_virtual_network_service_endpoint = optional(bool, false)<br/>      })), [])<br/>    }))<br/><br/>    authorization_rules = optional(map(object({<br/>      listen = optional(bool, false)<br/>      send   = optional(bool, false)<br/>      manage = optional(bool, false)<br/>    })), {})<br/><br/>    hubs = optional(map(object({<br/>      partition_count   = optional(number, 2)<br/>      message_retention = optional(number, 1)<br/>      status            = optional(string, "Active")<br/><br/>      capture_description = optional(object({<br/>        enabled             = optional(bool, true)<br/>        encoding            = optional(string, "Avro")<br/>        interval_in_seconds = optional(number, 300)<br/>        size_limit_in_bytes = optional(number, 314572800)<br/>        skip_empty_archives = optional(bool, true)<br/><br/>        destination = object({<br/>          name                = optional(string, "EventHubArchive.AzureBlockBlob")<br/>          storage_account_id  = string<br/>          blob_container_name = string<br/>          archive_name_format = optional(string, "{Namespace}/{EventHub}/{PartitionId}/{Year}/{Month}/{Day}/{Hour}/{Minute}/{Second}")<br/>        })<br/>      }))<br/><br/>      retention_description = optional(object({<br/>        cleanup_policy                    = string<br/>        retention_time_in_hours           = optional(number)<br/>        tombstone_retention_time_in_hours = optional(number)<br/>      }))<br/><br/>      consumer_groups = optional(map(object({<br/>        user_metadata = optional(string)<br/>      })), {})<br/><br/>      authorization_rules = optional(map(object({<br/>        listen = optional(bool, false)<br/>        send   = optional(bool, false)<br/>        manage = optional(bool, false)<br/>      })), {})<br/>    })), {})<br/><br/>    schema_groups = optional(map(object({<br/>      schema_compatibility = optional(string, "Forward")<br/>      schema_type          = optional(string, "Avro")<br/>    })), {})<br/><br/>    customer_managed_key = optional(object({<br/>      key_vault_key_ids                 = list(string)<br/>      user_assigned_identity_id         = optional(string)<br/>      infrastructure_encryption_enabled = optional(bool)<br/>    }))<br/><br/>    disaster_recovery_config = optional(object({<br/>      name                 = string<br/>      partner_namespace_id = string<br/>    }))<br/>  }))</pre> | `{}` | no |
+| <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group the namespaces are created in. The resource group name and subscription are parsed from this id. | `string` | n/a | yes |
+| <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to the namespaces (unless a namespace sets its own). | `map(string)` | `{}` | no |
 
 ## Outputs
 
 | Name | Description |
 |------|-------------|
-| <a name="output_eventhub_identities"></a> [eventhub\_identities](#output\_eventhub\_identities) | The identities of the Event Hubs |
-| <a name="output_eventhub_ids"></a> [eventhub\_ids](#output\_eventhub\_ids) | The IDs of the Dev Centers |
-| <a name="output_eventhub_namespace_names"></a> [eventhub\_namespace\_names](#output\_eventhub\_namespace\_names) | The default name of the Dev Centers |
-| <a name="output_eventhub_root_manage_shared_access_keys"></a> [eventhub\_root\_manage\_shared\_access\_keys](#output\_eventhub\_root\_manage\_shared\_access\_keys) | RootManageSharedAccessKey values for each Event Hub Namespace |
-| <a name="output_eventhubs"></a> [eventhubs](#output\_eventhubs) | Details of the created Event Hubs (id, partition\_ids, name, etc.) |
+| <a name="output_consumer_group_ids"></a> [consumer\_group\_ids](#output\_consumer\_group\_ids) | Map of namespace/hub/group composite key to consumer group id. |
+| <a name="output_hub_authorization_rule_ids"></a> [hub\_authorization\_rule\_ids](#output\_hub\_authorization\_rule\_ids) | Map of namespace/hub/rule composite key to hub authorization rule id. |
+| <a name="output_hub_authorization_rule_primary_connection_strings"></a> [hub\_authorization\_rule\_primary\_connection\_strings](#output\_hub\_authorization\_rule\_primary\_connection\_strings) | Map of namespace/hub/rule composite key to the rule's primary connection string. |
+| <a name="output_hub_ids"></a> [hub\_ids](#output\_hub\_ids) | Map of namespace/hub composite key to event hub id. |
+| <a name="output_hub_ids_zipmap"></a> [hub\_ids\_zipmap](#output\_hub\_ids\_zipmap) | Map of namespace/hub composite key to a { name, id } object, for passing where both are needed together. |
+| <a name="output_hub_partition_ids"></a> [hub\_partition\_ids](#output\_hub\_partition\_ids) | Map of namespace/hub composite key to the hub's partition ids. |
+| <a name="output_namespace_authorization_rule_ids"></a> [namespace\_authorization\_rule\_ids](#output\_namespace\_authorization\_rule\_ids) | Map of namespace/rule composite key to namespace authorization rule id. |
+| <a name="output_namespace_authorization_rule_primary_connection_strings"></a> [namespace\_authorization\_rule\_primary\_connection\_strings](#output\_namespace\_authorization\_rule\_primary\_connection\_strings) | Map of namespace/rule composite key to the rule's primary connection string. |
+| <a name="output_namespace_disaster_recovery_config_ids"></a> [namespace\_disaster\_recovery\_config\_ids](#output\_namespace\_disaster\_recovery\_config\_ids) | Map of namespace name to its disaster recovery config id, when one is set. |
+| <a name="output_namespace_identities"></a> [namespace\_identities](#output\_namespace\_identities) | Map of namespace name to its identity { principal\_id, tenant\_id } when one is set (for role assignments). |
+| <a name="output_namespace_ids"></a> [namespace\_ids](#output\_namespace\_ids) | Map of namespace name to its resource id. |
+| <a name="output_namespace_ids_zipmap"></a> [namespace\_ids\_zipmap](#output\_namespace\_ids\_zipmap) | Map of namespace name to a { name, id } object, for passing where both are needed together. |
+| <a name="output_namespace_names"></a> [namespace\_names](#output\_namespace\_names) | The namespace names. |
+| <a name="output_resource_group_name"></a> [resource\_group\_name](#output\_resource\_group\_name) | Resource group name parsed from resource\_group\_id. |
+| <a name="output_schema_group_ids"></a> [schema\_group\_ids](#output\_schema\_group\_ids) | Map of namespace/group composite key to schema group id. |
+| <a name="output_subscription_id"></a> [subscription\_id](#output\_subscription\_id) | Subscription id parsed from resource\_group\_id. |
+| <a name="output_tags"></a> [tags](#output\_tags) | The base tags applied to the namespaces. |
+<!-- END_TF_DOCS -->
