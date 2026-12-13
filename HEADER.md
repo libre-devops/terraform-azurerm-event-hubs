@@ -55,7 +55,7 @@ sensitive rule connection strings and `*_ids_zipmap` maps for composition.
 ```hcl
 module "event_hubs" {
   source  = "libre-devops/event-hubs/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
@@ -95,3 +95,20 @@ The `examples/minimal` stack is one namespace and one hub on pure defaults; `exa
 exercises the full surface: auto-inflate, identity, a Deny ruleset with trusted services,
 consumer groups, capture into a real storage container, a schema group, and a second namespace
 demonstrating the SAS path with namespace and hub scoped authorization rules.
+
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0`. azurerm 5 no longer accepts `1.0`
+or `1.1` for a namespace's `minimum_tls_version`. The module's default was already `1.2`, so a call
+that left it unset is unaffected; a namespace that set `1.0` or `1.1` now fails the plan with a
+message saying to use `1.2`, rather than the provider's generic error. azurerm 5 also removed
+`namespace_name` and `resource_group_name` from `azurerm_eventhub`; the module already passed
+`namespace_id`, so every other input is unchanged.
+
+From azurerm 5.3.0 the provider also refuses a network ruleset that denies by default with no
+`ip_rules` or `virtual_network_rules`. A namespace that set `network_rulesets` without any rule
+now fails the plan: add a rule, set `default_action = "Allow"`, or leave `network_rulesets` unset.
+
+azurerm 5 also registers no resource providers by default. The subscription needs
+`Microsoft.EventHub` registered; list it in the provider's `resource_providers_to_register`, as the
+examples do.

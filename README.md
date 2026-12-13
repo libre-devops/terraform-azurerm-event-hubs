@@ -55,7 +55,7 @@ sensitive rule connection strings and `*_ids_zipmap` maps for composition.
 ```hcl
 module "event_hubs" {
   source  = "libre-devops/event-hubs/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
@@ -96,19 +96,36 @@ exercises the full surface: auto-inflate, identity, a Deny ruleset with trusted 
 consumer groups, capture into a real storage container, a schema group, and a second namespace
 demonstrating the SAS path with namespace and hub scoped authorization rules.
 
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0`. azurerm 5 no longer accepts `1.0`
+or `1.1` for a namespace's `minimum_tls_version`. The module's default was already `1.2`, so a call
+that left it unset is unaffected; a namespace that set `1.0` or `1.1` now fails the plan with a
+message saying to use `1.2`, rather than the provider's generic error. azurerm 5 also removed
+`namespace_name` and `resource_group_name` from `azurerm_eventhub`; the module already passed
+`namespace_id`, so every other input is unchanged.
+
+From azurerm 5.3.0 the provider also refuses a network ruleset that denies by default with no
+`ip_rules` or `virtual_network_rules`. A namespace that set `network_rulesets` without any rule
+now fails the plan: add a rule, set `default_action = "Allow"`, or leave `network_rulesets` unset.
+
+azurerm 5 also registers no resource providers by default. The subscription needs
+`Microsoft.EventHub` registered; list it in the provider's `resource_providers_to_register`, as the
+examples do.
+
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
 
 | Name | Version |
-|------|---------|
-| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
-| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
+| ---- | ------- |
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
-| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 4.0.0, < 5.0.0 |
+| ---- | ------- |
+| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 5.0.0, < 6.0.0 |
 
 ## Modules
 
@@ -117,7 +134,7 @@ No modules.
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [azurerm_eventhub.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub) | resource |
 | [azurerm_eventhub_authorization_rule.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_authorization_rule) | resource |
 | [azurerm_eventhub_consumer_group.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/eventhub_consumer_group) | resource |
@@ -130,7 +147,7 @@ No modules.
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_location"></a> [location](#input\_location) | Azure region for the namespaces. | `string` | n/a | yes |
 | <a name="input_namespaces"></a> [namespaces](#input\_namespaces) | Event Hubs namespaces keyed by name, each carrying its hubs, consumer groups, authorization<br/>rules, and schema groups as nested maps keyed by name.<br/><br/>AUTH POSTURE: local\_authentication\_enabled defaults to FALSE, so SAS is off and clients<br/>authenticate with Entra ID (grant senders/receivers the Azure Event Hubs Data Sender or<br/>Data Receiver role). Authorization rules (SAS) at either level require flipping it to true,<br/>validated at plan time so the contradiction cannot deploy.<br/><br/>SKU RULES (validated): Basic allows no extra consumer groups (only $Default), no capture, no<br/>schema groups, and one day retention. auto\_inflate is Standard only. Premium capacity is<br/>1, 2, 4, 8, or 16 processing units. retention\_description (compaction) needs Premium or a<br/>dedicated cluster. | <pre>map(object({<br/>    sku      = optional(string, "Standard")<br/>    capacity = optional(number, 1)<br/>    tags     = optional(map(string))<br/><br/>    auto_inflate_enabled     = optional(bool, false)<br/>    maximum_throughput_units = optional(number)<br/>    dedicated_cluster_id     = optional(string)<br/><br/>    local_authentication_enabled  = optional(bool, false)<br/>    minimum_tls_version           = optional(string, "1.2")<br/>    public_network_access_enabled = optional(bool, true)<br/><br/>    identity = optional(object({<br/>      type         = optional(string, "SystemAssigned")<br/>      identity_ids = optional(set(string))<br/>    }))<br/><br/>    network_rulesets = optional(object({<br/>      default_action                 = optional(string, "Deny")<br/>      public_network_access_enabled  = optional(bool, true)<br/>      trusted_service_access_enabled = optional(bool, true)<br/>      ip_rules = optional(list(object({<br/>        ip_mask = string<br/>        action  = optional(string, "Allow")<br/>      })), [])<br/>      virtual_network_rules = optional(list(object({<br/>        subnet_id                                       = string<br/>        ignore_missing_virtual_network_service_endpoint = optional(bool, false)<br/>      })), [])<br/>    }))<br/><br/>    authorization_rules = optional(map(object({<br/>      listen = optional(bool, false)<br/>      send   = optional(bool, false)<br/>      manage = optional(bool, false)<br/>    })), {})<br/><br/>    hubs = optional(map(object({<br/>      partition_count   = optional(number, 2)<br/>      message_retention = optional(number, 1)<br/>      status            = optional(string, "Active")<br/><br/>      capture_description = optional(object({<br/>        enabled             = optional(bool, true)<br/>        encoding            = optional(string, "Avro")<br/>        interval_in_seconds = optional(number, 300)<br/>        size_limit_in_bytes = optional(number, 314572800)<br/>        skip_empty_archives = optional(bool, true)<br/><br/>        destination = object({<br/>          name                = optional(string, "EventHubArchive.AzureBlockBlob")<br/>          storage_account_id  = string<br/>          blob_container_name = string<br/>          archive_name_format = optional(string, "{Namespace}/{EventHub}/{PartitionId}/{Year}/{Month}/{Day}/{Hour}/{Minute}/{Second}")<br/>        })<br/>      }))<br/><br/>      retention_description = optional(object({<br/>        cleanup_policy                    = string<br/>        retention_time_in_hours           = optional(number)<br/>        tombstone_retention_time_in_hours = optional(number)<br/>      }))<br/><br/>      consumer_groups = optional(map(object({<br/>        user_metadata = optional(string)<br/>      })), {})<br/><br/>      authorization_rules = optional(map(object({<br/>        listen = optional(bool, false)<br/>        send   = optional(bool, false)<br/>        manage = optional(bool, false)<br/>      })), {})<br/>    })), {})<br/><br/>    schema_groups = optional(map(object({<br/>      schema_compatibility = optional(string, "Forward")<br/>      schema_type          = optional(string, "Avro")<br/>    })), {})<br/><br/>    customer_managed_key = optional(object({<br/>      key_vault_key_ids                 = list(string)<br/>      user_assigned_identity_id         = optional(string)<br/>      infrastructure_encryption_enabled = optional(bool)<br/>    }))<br/><br/>    disaster_recovery_config = optional(object({<br/>      name                 = string<br/>      partner_namespace_id = string<br/>    }))<br/>  }))</pre> | `{}` | no |
 | <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group the namespaces are created in. The resource group name and subscription are parsed from this id. | `string` | n/a | yes |
@@ -139,7 +156,7 @@ No modules.
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | <a name="output_consumer_group_ids"></a> [consumer\_group\_ids](#output\_consumer\_group\_ids) | Map of namespace/hub/group composite key to consumer group id. |
 | <a name="output_hub_authorization_rule_ids"></a> [hub\_authorization\_rule\_ids](#output\_hub\_authorization\_rule\_ids) | Map of namespace/hub/rule composite key to hub authorization rule id. |
 | <a name="output_hub_authorization_rule_primary_connection_strings"></a> [hub\_authorization\_rule\_primary\_connection\_strings](#output\_hub\_authorization\_rule\_primary\_connection\_strings) | Map of namespace/hub/rule composite key to the rule's primary connection string. |
