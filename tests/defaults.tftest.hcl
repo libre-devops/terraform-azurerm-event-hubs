@@ -11,8 +11,6 @@ variables {
 
   namespaces = {
     "evhns-ldo-uks-tst-01" = {
-      identity = {}
-
       network_rulesets = {
         ip_rules = [{ ip_mask = "203.0.113.0/24" }]
       }
@@ -153,7 +151,7 @@ run "nested_resources_render" {
 
   assert {
     condition     = tolist(azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].identity)[0].type == "SystemAssigned"
-    error_message = "identity = {} should default to a system-assigned identity."
+    error_message = "A namespace without identity should get a system-assigned identity."
   }
 
   assert {
@@ -294,6 +292,7 @@ run "cmk_without_identity_is_rejected" {
   variables {
     namespaces = {
       "evhns-ldo-uks-tst-03" = {
+        identity = { type = "None" }
         customer_managed_key = {
           key_vault_key_ids = ["https://kv-ldo-uks-tst-01.vault.azure.net/keys/evhns-cmk/0000000000000000"]
         }
@@ -314,6 +313,80 @@ run "tls_below_1_2_is_rejected" {
       "evhns-ldo-uks-tst-04" = {
         minimum_tls_version = "1.0"
       }
+    }
+  }
+
+  expect_failures = [var.namespaces]
+}
+
+# Every namespace gets a system-assigned identity unless the caller says otherwise.
+run "identity_defaults_to_system_assigned" {
+  command = plan
+
+  # The shared variables trip both informational checks (one namespace enables SAS, one is public
+  # with no ruleset).
+  expect_failures = [check.local_auth_is_visible, check.open_namespaces_are_visible]
+
+  assert {
+    condition     = one(azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].identity).type == "SystemAssigned"
+    error_message = "A namespace without identity should get a system-assigned identity."
+  }
+}
+
+run "identity_none_omits_the_identity_block" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = {
+        identity         = { type = "None" }
+        network_rulesets = { ip_rules = [{ ip_mask = "203.0.113.0/24" }] }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].identity) == 0
+    error_message = "identity = { type = \"None\" } should omit the identity block."
+  }
+}
+
+run "user_assigned_identity_passes_through" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = {
+        identity         = { type = "UserAssigned", identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-01/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01"] }
+        network_rulesets = { ip_rules = [{ ip_mask = "203.0.113.0/24" }] }
+      }
+    }
+  }
+
+  assert {
+    condition     = one(azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].identity).type == "UserAssigned" && length(one(azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].identity).identity_ids) == 1
+    error_message = "A caller's UserAssigned identity should reach the namespace unchanged."
+  }
+}
+
+run "rejects_an_unknown_identity_type" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = { identity = { type = "Systemassigned" } }
+    }
+  }
+
+  expect_failures = [var.namespaces]
+}
+
+run "rejects_user_assigned_identity_without_identity_ids" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = { identity = { type = "UserAssigned" } }
     }
   }
 

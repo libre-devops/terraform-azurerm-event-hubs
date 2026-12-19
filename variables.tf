@@ -17,6 +17,10 @@ variable "namespaces" {
     schema groups, and one day retention. auto_inflate is Standard only. Premium capacity is
     1, 2, 4, 8, or 16 processing units. retention_description (compaction) needs Premium or a
     dedicated cluster.
+
+    IDENTITY: each namespace gets a system-assigned identity unless identity is set.
+    identity = { type = "None" } leaves a namespace with no identity; UserAssigned or
+    "SystemAssigned, UserAssigned" take identity_ids.
   EOT
   type = map(object({
     sku      = optional(string, "Standard")
@@ -31,9 +35,10 @@ variable "namespaces" {
     minimum_tls_version           = optional(string, "1.2")
     public_network_access_enabled = optional(bool, true)
 
+    # Identity. Unset means SystemAssigned; type "None" means no identity.
     identity = optional(object({
-      type         = optional(string, "SystemAssigned")
-      identity_ids = optional(set(string))
+      type         = string
+      identity_ids = optional(list(string))
     }))
 
     network_rulesets = optional(object({
@@ -229,14 +234,23 @@ variable "namespaces" {
   validation {
     condition = alltrue([
       for n in values(var.namespaces) :
-      n.identity == null ? true : contains(["SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], n.identity.type)
+      n.identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(n.identity.type, ""))
     ])
-    error_message = "identity type must be SystemAssigned, UserAssigned, or \"SystemAssigned, UserAssigned\"."
+    error_message = "identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave identity unset for SystemAssigned)."
   }
 
   validation {
-    condition     = alltrue([for n in values(var.namespaces) : n.customer_managed_key == null || n.identity != null])
-    error_message = "a customer managed key needs an identity on the namespace to reach the key vault."
+    condition = alltrue([
+      for n in values(var.namespaces) : n.identity == null ? true : (
+        strcontains(try(n.identity.type, ""), "UserAssigned") ? length(coalesce(try(n.identity.identity_ids, null), [])) > 0 : length(coalesce(try(n.identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
+  }
+
+  validation {
+    condition     = alltrue([for n in values(var.namespaces) : n.customer_managed_key == null || try(n.identity.type, "SystemAssigned") != "None"])
+    error_message = "a customer managed key needs an identity on the namespace to reach the key vault: leave identity unset (SystemAssigned) or give it a type other than None."
   }
 
   validation {

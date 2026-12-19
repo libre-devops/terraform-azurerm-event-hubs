@@ -15,8 +15,9 @@
 # Complete example
 
 Exercises the full surface across two namespaces. The first is the Entra-only posture (the
-default): auto-inflate, system identity, a locked-down network ruleset with trusted services
-allowed, consumer groups, capture archiving into a real storage container, and a schema group.
+default): auto-inflate, the default system-assigned identity, a locked-down network ruleset with
+trusted services allowed, consumer groups, capture archiving into a real storage container, and a
+schema group.
 The second demonstrates the SAS path for clients that cannot do Entra ID: local auth flipped on
 (the module validates the contradiction otherwise) with namespace and hub scoped authorization
 rules, which the local_auth_is_visible check deliberately surfaces at plan time. The environment

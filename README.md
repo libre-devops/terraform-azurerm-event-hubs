@@ -26,9 +26,9 @@ schema groups nested per namespace, Entra ID first.
 
 ## Overview
 
-Event Hubs is the estate's streaming front door, and its quirks are all sku and auth shaped. The
-module folds the family (namespace, hubs, consumer groups, authorization rules at both scopes,
-schema groups, capture, CMK, geo-DR pairing) into one map with the quirks validated:
+Event Hubs namespaces with their hubs, consumer groups, authorization rules at both scopes, schema
+groups, capture, CMK and geo-DR pairing, in one map, with the SKU and authentication rules checked
+at plan time:
 
 - **Entra ID first**: `local_authentication_enabled` defaults to false, so SAS is off and
   clients use the Event Hubs data-plane roles. Authorization rules are SAS credentials, so
@@ -37,12 +37,15 @@ schema groups, capture, CMK, geo-DR pairing) into one map with the quirks valida
 - **Sku rules at plan time**: Basic gets no extra consumer groups, no capture, no schema
   registry, and one day retention; auto-inflate is Standard only; Premium capacity is 1, 2, 4,
   8, or 16 processing units; compaction (`retention_description`) needs Premium or a dedicated
-  cluster; `manage` rules must also `listen` and `send`. All validated before Azure gets a say.
+  cluster; `manage` rules must also `listen` and `send`.
 - **Nested maps, composite keys**: hubs live under their namespace, consumer groups and rules
   under their hub, flattened onto `namespace/hub/child` keys for addressing and outputs.
 - **Capture, schema registry, CMK, and geo-DR** are typed optionals: capture defaults to Avro
   every five minutes with the standard archive name format; schema groups default to
   Avro/Forward; customer managed keys validate that an identity exists to reach the vault.
+- **System-assigned identity by default**: every namespace gets one unless `identity` is set;
+  `identity = { type = "None" }` for none, or user-assigned identities with `identity_ids`. The
+  `namespace_identities` output gives its principal id for role assignments.
 - Secure defaults elsewhere: TLS 1.2 minimum, network rulesets defaulting to Deny with trusted
   services allowed when supplied, and an open-namespace `check` when public access has no
   ruleset.
@@ -65,8 +68,6 @@ module "event_hubs" {
     "evhns-ldo-uks-prd-001" = {
       auto_inflate_enabled     = true
       maximum_throughput_units = 10
-
-      identity = {}
 
       network_rulesets = {
         ip_rules = [{ ip_mask = "203.0.113.0/24" }]
@@ -92,9 +93,34 @@ module "event_hubs" {
 ```
 
 The `examples/minimal` stack is one namespace and one hub on pure defaults; `examples/complete`
-exercises the full surface: auto-inflate, identity, a Deny ruleset with trusted services,
+exercises the full surface: auto-inflate, the default system-assigned identity, a Deny ruleset with trusted services,
 consumer groups, capture into a real storage container, a schema group, and a second namespace
 demonstrating the SAS path with namespace and hub scoped authorization rules.
+
+## Upgrading from 5.0.x to 5.1.0
+
+**System-assigned identity.** Every namespace now gets a system-assigned managed identity unless
+`identity` is set. An existing namespace that had no identity gets an in-place update that adds one
+on the next apply; nothing is replaced. To keep a namespace without one, set
+`identity = { type = "None" }` on it:
+
+```hcl
+namespaces = {
+  "evhns-ldo-uks-prd-001" = {
+    identity = { type = "None" }
+  }
+}
+```
+
+`identity.type` is now required. `identity = {}`, which gave a system-assigned identity before,
+fails the plan: remove the line (unset now means SystemAssigned) or write
+`identity = { type = "SystemAssigned" }`. `identity_ids` is a list of strings, as in the other
+Libre DevOps modules.
+
+5.1.0 also checks at plan time what the provider or Azure refused at apply: `identity.type` must be
+`None`, `SystemAssigned`, `UserAssigned` or `"SystemAssigned, UserAssigned"`, and `identity_ids` is
+required for a `UserAssigned` type and not allowed for the others. A `customer_managed_key` still
+needs an identity, so it cannot be combined with `identity = { type = "None" }`.
 
 ## Upgrading from 4.x
 
@@ -149,7 +175,7 @@ No modules.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_location"></a> [location](#input\_location) | Azure region for the namespaces. | `string` | n/a | yes |
-| <a name="input_namespaces"></a> [namespaces](#input\_namespaces) | Event Hubs namespaces keyed by name, each carrying its hubs, consumer groups, authorization<br/>rules, and schema groups as nested maps keyed by name.<br/><br/>AUTH POSTURE: local\_authentication\_enabled defaults to FALSE, so SAS is off and clients<br/>authenticate with Entra ID (grant senders/receivers the Azure Event Hubs Data Sender or<br/>Data Receiver role). Authorization rules (SAS) at either level require flipping it to true,<br/>validated at plan time so the contradiction cannot deploy.<br/><br/>SKU RULES (validated): Basic allows no extra consumer groups (only $Default), no capture, no<br/>schema groups, and one day retention. auto\_inflate is Standard only. Premium capacity is<br/>1, 2, 4, 8, or 16 processing units. retention\_description (compaction) needs Premium or a<br/>dedicated cluster. | <pre>map(object({<br/>    sku      = optional(string, "Standard")<br/>    capacity = optional(number, 1)<br/>    tags     = optional(map(string))<br/><br/>    auto_inflate_enabled     = optional(bool, false)<br/>    maximum_throughput_units = optional(number)<br/>    dedicated_cluster_id     = optional(string)<br/><br/>    local_authentication_enabled  = optional(bool, false)<br/>    minimum_tls_version           = optional(string, "1.2")<br/>    public_network_access_enabled = optional(bool, true)<br/><br/>    identity = optional(object({<br/>      type         = optional(string, "SystemAssigned")<br/>      identity_ids = optional(set(string))<br/>    }))<br/><br/>    network_rulesets = optional(object({<br/>      default_action                 = optional(string, "Deny")<br/>      public_network_access_enabled  = optional(bool, true)<br/>      trusted_service_access_enabled = optional(bool, true)<br/>      ip_rules = optional(list(object({<br/>        ip_mask = string<br/>        action  = optional(string, "Allow")<br/>      })), [])<br/>      virtual_network_rules = optional(list(object({<br/>        subnet_id                                       = string<br/>        ignore_missing_virtual_network_service_endpoint = optional(bool, false)<br/>      })), [])<br/>    }))<br/><br/>    authorization_rules = optional(map(object({<br/>      listen = optional(bool, false)<br/>      send   = optional(bool, false)<br/>      manage = optional(bool, false)<br/>    })), {})<br/><br/>    hubs = optional(map(object({<br/>      partition_count   = optional(number, 2)<br/>      message_retention = optional(number, 1)<br/>      status            = optional(string, "Active")<br/><br/>      capture_description = optional(object({<br/>        enabled             = optional(bool, true)<br/>        encoding            = optional(string, "Avro")<br/>        interval_in_seconds = optional(number, 300)<br/>        size_limit_in_bytes = optional(number, 314572800)<br/>        skip_empty_archives = optional(bool, true)<br/><br/>        destination = object({<br/>          name                = optional(string, "EventHubArchive.AzureBlockBlob")<br/>          storage_account_id  = string<br/>          blob_container_name = string<br/>          archive_name_format = optional(string, "{Namespace}/{EventHub}/{PartitionId}/{Year}/{Month}/{Day}/{Hour}/{Minute}/{Second}")<br/>        })<br/>      }))<br/><br/>      retention_description = optional(object({<br/>        cleanup_policy                    = string<br/>        retention_time_in_hours           = optional(number)<br/>        tombstone_retention_time_in_hours = optional(number)<br/>      }))<br/><br/>      consumer_groups = optional(map(object({<br/>        user_metadata = optional(string)<br/>      })), {})<br/><br/>      authorization_rules = optional(map(object({<br/>        listen = optional(bool, false)<br/>        send   = optional(bool, false)<br/>        manage = optional(bool, false)<br/>      })), {})<br/>    })), {})<br/><br/>    schema_groups = optional(map(object({<br/>      schema_compatibility = optional(string, "Forward")<br/>      schema_type          = optional(string, "Avro")<br/>    })), {})<br/><br/>    customer_managed_key = optional(object({<br/>      key_vault_key_ids                 = list(string)<br/>      user_assigned_identity_id         = optional(string)<br/>      infrastructure_encryption_enabled = optional(bool)<br/>    }))<br/><br/>    disaster_recovery_config = optional(object({<br/>      name                 = string<br/>      partner_namespace_id = string<br/>    }))<br/>  }))</pre> | `{}` | no |
+| <a name="input_namespaces"></a> [namespaces](#input\_namespaces) | Event Hubs namespaces keyed by name, each carrying its hubs, consumer groups, authorization<br/>rules, and schema groups as nested maps keyed by name.<br/><br/>AUTH POSTURE: local\_authentication\_enabled defaults to FALSE, so SAS is off and clients<br/>authenticate with Entra ID (grant senders/receivers the Azure Event Hubs Data Sender or<br/>Data Receiver role). Authorization rules (SAS) at either level require flipping it to true,<br/>validated at plan time so the contradiction cannot deploy.<br/><br/>SKU RULES (validated): Basic allows no extra consumer groups (only $Default), no capture, no<br/>schema groups, and one day retention. auto\_inflate is Standard only. Premium capacity is<br/>1, 2, 4, 8, or 16 processing units. retention\_description (compaction) needs Premium or a<br/>dedicated cluster.<br/><br/>IDENTITY: each namespace gets a system-assigned identity unless identity is set.<br/>identity = { type = "None" } leaves a namespace with no identity; UserAssigned or<br/>"SystemAssigned, UserAssigned" take identity\_ids. | <pre>map(object({<br/>    sku      = optional(string, "Standard")<br/>    capacity = optional(number, 1)<br/>    tags     = optional(map(string))<br/><br/>    auto_inflate_enabled     = optional(bool, false)<br/>    maximum_throughput_units = optional(number)<br/>    dedicated_cluster_id     = optional(string)<br/><br/>    local_authentication_enabled  = optional(bool, false)<br/>    minimum_tls_version           = optional(string, "1.2")<br/>    public_network_access_enabled = optional(bool, true)<br/><br/>    # Identity. Unset means SystemAssigned; type "None" means no identity.<br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string))<br/>    }))<br/><br/>    network_rulesets = optional(object({<br/>      default_action                 = optional(string, "Deny")<br/>      public_network_access_enabled  = optional(bool, true)<br/>      trusted_service_access_enabled = optional(bool, true)<br/>      ip_rules = optional(list(object({<br/>        ip_mask = string<br/>        action  = optional(string, "Allow")<br/>      })), [])<br/>      virtual_network_rules = optional(list(object({<br/>        subnet_id                                       = string<br/>        ignore_missing_virtual_network_service_endpoint = optional(bool, false)<br/>      })), [])<br/>    }))<br/><br/>    authorization_rules = optional(map(object({<br/>      listen = optional(bool, false)<br/>      send   = optional(bool, false)<br/>      manage = optional(bool, false)<br/>    })), {})<br/><br/>    hubs = optional(map(object({<br/>      partition_count   = optional(number, 2)<br/>      message_retention = optional(number, 1)<br/>      status            = optional(string, "Active")<br/><br/>      capture_description = optional(object({<br/>        enabled             = optional(bool, true)<br/>        encoding            = optional(string, "Avro")<br/>        interval_in_seconds = optional(number, 300)<br/>        size_limit_in_bytes = optional(number, 314572800)<br/>        skip_empty_archives = optional(bool, true)<br/><br/>        destination = object({<br/>          name                = optional(string, "EventHubArchive.AzureBlockBlob")<br/>          storage_account_id  = string<br/>          blob_container_name = string<br/>          archive_name_format = optional(string, "{Namespace}/{EventHub}/{PartitionId}/{Year}/{Month}/{Day}/{Hour}/{Minute}/{Second}")<br/>        })<br/>      }))<br/><br/>      retention_description = optional(object({<br/>        cleanup_policy                    = string<br/>        retention_time_in_hours           = optional(number)<br/>        tombstone_retention_time_in_hours = optional(number)<br/>      }))<br/><br/>      consumer_groups = optional(map(object({<br/>        user_metadata = optional(string)<br/>      })), {})<br/><br/>      authorization_rules = optional(map(object({<br/>        listen = optional(bool, false)<br/>        send   = optional(bool, false)<br/>        manage = optional(bool, false)<br/>      })), {})<br/>    })), {})<br/><br/>    schema_groups = optional(map(object({<br/>      schema_compatibility = optional(string, "Forward")<br/>      schema_type          = optional(string, "Avro")<br/>    })), {})<br/><br/>    customer_managed_key = optional(object({<br/>      key_vault_key_ids                 = list(string)<br/>      user_assigned_identity_id         = optional(string)<br/>      infrastructure_encryption_enabled = optional(bool)<br/>    }))<br/><br/>    disaster_recovery_config = optional(object({<br/>      name                 = string<br/>      partner_namespace_id = string<br/>    }))<br/>  }))</pre> | `{}` | no |
 | <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group the namespaces are created in. The resource group name and subscription are parsed from this id. | `string` | n/a | yes |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to the namespaces (unless a namespace sets its own). | `map(string)` | `{}` | no |
 
@@ -166,7 +192,7 @@ No modules.
 | <a name="output_namespace_authorization_rule_ids"></a> [namespace\_authorization\_rule\_ids](#output\_namespace\_authorization\_rule\_ids) | Map of namespace/rule composite key to namespace authorization rule id. |
 | <a name="output_namespace_authorization_rule_primary_connection_strings"></a> [namespace\_authorization\_rule\_primary\_connection\_strings](#output\_namespace\_authorization\_rule\_primary\_connection\_strings) | Map of namespace/rule composite key to the rule's primary connection string. |
 | <a name="output_namespace_disaster_recovery_config_ids"></a> [namespace\_disaster\_recovery\_config\_ids](#output\_namespace\_disaster\_recovery\_config\_ids) | Map of namespace name to its disaster recovery config id, when one is set. |
-| <a name="output_namespace_identities"></a> [namespace\_identities](#output\_namespace\_identities) | Map of namespace name to its identity { principal\_id, tenant\_id } when one is set (for role assignments). |
+| <a name="output_namespace_identities"></a> [namespace\_identities](#output\_namespace\_identities) | Map of namespace name to its identity { principal\_id, tenant\_id }: the system-assigned identity every namespace has by default, for role assignments (null where identity is None). |
 | <a name="output_namespace_ids"></a> [namespace\_ids](#output\_namespace\_ids) | Map of namespace name to its resource id. |
 | <a name="output_namespace_ids_zipmap"></a> [namespace\_ids\_zipmap](#output\_namespace\_ids\_zipmap) | Map of namespace name to a { name, id } object, for passing where both are needed together. |
 | <a name="output_namespace_names"></a> [namespace\_names](#output\_namespace\_names) | The namespace names. |

@@ -26,9 +26,9 @@ schema groups nested per namespace, Entra ID first.
 
 ## Overview
 
-Event Hubs is the estate's streaming front door, and its quirks are all sku and auth shaped. The
-module folds the family (namespace, hubs, consumer groups, authorization rules at both scopes,
-schema groups, capture, CMK, geo-DR pairing) into one map with the quirks validated:
+Event Hubs namespaces with their hubs, consumer groups, authorization rules at both scopes, schema
+groups, capture, CMK and geo-DR pairing, in one map, with the SKU and authentication rules checked
+at plan time:
 
 - **Entra ID first**: `local_authentication_enabled` defaults to false, so SAS is off and
   clients use the Event Hubs data-plane roles. Authorization rules are SAS credentials, so
@@ -37,12 +37,15 @@ schema groups, capture, CMK, geo-DR pairing) into one map with the quirks valida
 - **Sku rules at plan time**: Basic gets no extra consumer groups, no capture, no schema
   registry, and one day retention; auto-inflate is Standard only; Premium capacity is 1, 2, 4,
   8, or 16 processing units; compaction (`retention_description`) needs Premium or a dedicated
-  cluster; `manage` rules must also `listen` and `send`. All validated before Azure gets a say.
+  cluster; `manage` rules must also `listen` and `send`.
 - **Nested maps, composite keys**: hubs live under their namespace, consumer groups and rules
   under their hub, flattened onto `namespace/hub/child` keys for addressing and outputs.
 - **Capture, schema registry, CMK, and geo-DR** are typed optionals: capture defaults to Avro
   every five minutes with the standard archive name format; schema groups default to
   Avro/Forward; customer managed keys validate that an identity exists to reach the vault.
+- **System-assigned identity by default**: every namespace gets one unless `identity` is set;
+  `identity = { type = "None" }` for none, or user-assigned identities with `identity_ids`. The
+  `namespace_identities` output gives its principal id for role assignments.
 - Secure defaults elsewhere: TLS 1.2 minimum, network rulesets defaulting to Deny with trusted
   services allowed when supplied, and an open-namespace `check` when public access has no
   ruleset.
@@ -65,8 +68,6 @@ module "event_hubs" {
     "evhns-ldo-uks-prd-001" = {
       auto_inflate_enabled     = true
       maximum_throughput_units = 10
-
-      identity = {}
 
       network_rulesets = {
         ip_rules = [{ ip_mask = "203.0.113.0/24" }]
@@ -92,9 +93,34 @@ module "event_hubs" {
 ```
 
 The `examples/minimal` stack is one namespace and one hub on pure defaults; `examples/complete`
-exercises the full surface: auto-inflate, identity, a Deny ruleset with trusted services,
+exercises the full surface: auto-inflate, the default system-assigned identity, a Deny ruleset with trusted services,
 consumer groups, capture into a real storage container, a schema group, and a second namespace
 demonstrating the SAS path with namespace and hub scoped authorization rules.
+
+## Upgrading from 5.0.x to 5.1.0
+
+**System-assigned identity.** Every namespace now gets a system-assigned managed identity unless
+`identity` is set. An existing namespace that had no identity gets an in-place update that adds one
+on the next apply; nothing is replaced. To keep a namespace without one, set
+`identity = { type = "None" }` on it:
+
+```hcl
+namespaces = {
+  "evhns-ldo-uks-prd-001" = {
+    identity = { type = "None" }
+  }
+}
+```
+
+`identity.type` is now required. `identity = {}`, which gave a system-assigned identity before,
+fails the plan: remove the line (unset now means SystemAssigned) or write
+`identity = { type = "SystemAssigned" }`. `identity_ids` is a list of strings, as in the other
+Libre DevOps modules.
+
+5.1.0 also checks at plan time what the provider or Azure refused at apply: `identity.type` must be
+`None`, `SystemAssigned`, `UserAssigned` or `"SystemAssigned, UserAssigned"`, and `identity_ids` is
+required for a `UserAssigned` type and not allowed for the others. A `customer_managed_key` still
+needs an identity, so it cannot be combined with `identity = { type = "None" }`.
 
 ## Upgrading from 4.x
 

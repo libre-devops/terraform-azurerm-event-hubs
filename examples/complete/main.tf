@@ -27,30 +27,26 @@ module "rg" {
   resource_groups = [{ name = local.rg_name, location = local.location, tags = module.tags.tags }]
 }
 
-# Capture destination: hubs archive into this account. The container is a raw support resource
-# (created management-plane via storage_account_id, so no data-plane firewall dance).
+# Capture destination: hubs archive into the capture container of this account (created through
+# the management plane, so no network path to the account is needed).
 module "storage" {
   source  = "libre-devops/storage-account/azurerm"
-  version = "~> 5.0"
+  version = "~> 5.1"
 
   resource_group_id = module.rg.ids[local.rg_name]
   location          = local.location
   tags              = module.tags.tags
 
   storage_accounts = {
-    (local.sa_name) = {}
+    (local.sa_name) = {
+      containers = { "capture" = {} }
+    }
   }
 }
 
-resource "azurerm_storage_container" "capture" {
-  storage_account_id    = module.storage.ids[local.sa_name]
-  name                  = "capture"
-  container_access_type = "private"
-}
-
 # Complete call: the full surface across two namespaces. The first is the Entra-only posture
-# (the default): auto-inflate, system identity, a locked-down network ruleset with trusted
-# services allowed, consumer groups, capture, and a schema group. The second demonstrates the
+# (the default): auto-inflate, the default system-assigned identity, a locked-down network
+# ruleset with trusted services allowed, consumer groups, capture, and a schema group. The second demonstrates the
 # SAS path for clients that cannot do Entra ID: local auth flipped on (the module validates the
 # contradiction otherwise) with namespace and hub scoped authorization rules; the
 # local_auth_is_visible check deliberately surfaces it at plan time.
@@ -67,8 +63,6 @@ module "event_hubs" {
       capacity                 = 1
       auto_inflate_enabled     = true
       maximum_throughput_units = 10
-
-      identity = {}
 
       network_rulesets = {
         default_action                 = "Deny"
@@ -99,7 +93,7 @@ module "event_hubs" {
 
             destination = {
               storage_account_id  = module.storage.ids[local.sa_name]
-              blob_container_name = azurerm_storage_container.capture.name
+              blob_container_name = module.storage.containers["${local.sa_name}/capture"].name
             }
           }
         }
