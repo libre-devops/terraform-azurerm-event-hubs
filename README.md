@@ -139,6 +139,24 @@ azurerm 5 also registers no resource providers by default. The subscription need
 `Microsoft.EventHub` registered; list it in the provider's `resource_providers_to_register`, as the
 examples do.
 
+## Terraform policy
+
+[`policies`](./policies) holds [Terraform policies](https://developer.hashicorp.com/terraform/policy) for
+the resources this module manages. In an HCP Terraform or Terraform Enterprise policy set they check
+every plan, whichever module or resource block a resource comes from.
+
+| Policy | Resource | What it asks for |
+|--------|----------|------------------|
+| `sas_keys_off` | `azurerm_eventhub_namespace` | Set `local_authentication_enabled` to false, so that SAS keys stop working and clients sign in with Microsoft Entra ID. Ignore this while a client can only use a key. |
+| `network_rules_enforced` | `azurerm_eventhub_namespace` | Set `default_action` to Deny in `network_rulesets`, because Azure ignores `ip_rule` and `virtual_network_rule` and lets every network in while it is Allow. |
+
+They warn and never stop a run, and the module works the same without them. To use them, copy the
+folder at a release tag into the repository behind your policy set, and raise `enforcement_level` on
+the ones that should stop a run. They need Terraform 1.17 or later. `just policy` checks them with
+[`tfpolicy`](https://developer.hashicorp.com/terraform/policy/install), and the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards) say how
+they are written.
+
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
 
