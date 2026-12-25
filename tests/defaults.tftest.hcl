@@ -369,6 +369,36 @@ run "user_assigned_identity_passes_through" {
   }
 }
 
+run "rejects_deny_without_a_rule" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = { network_rulesets = {} }
+    }
+  }
+
+  expect_failures = [var.namespaces]
+}
+
+run "shut_to_the_internet_altogether" {
+  command = plan
+
+  variables {
+    namespaces = {
+      "evhns-ldo-uks-tst-01" = {
+        public_network_access_enabled = false
+        network_rulesets              = { default_action = "Allow", public_network_access_enabled = false }
+      }
+    }
+  }
+
+  assert {
+    condition     = !azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].public_network_access_enabled && azurerm_eventhub_namespace.this["evhns-ldo-uks-tst-01"].network_rulesets[0].trusted_service_access_enabled
+    error_message = "The public side should be shut, with Microsoft's trusted services still let in."
+  }
+}
+
 run "rejects_an_unknown_identity_type" {
   command = plan
 

@@ -132,8 +132,11 @@ message saying to use `1.2`, rather than the provider's generic error. azurerm 5
 `namespace_id`, so every other input is unchanged.
 
 From azurerm 5.3.0 the provider also refuses a network ruleset that denies by default with no
-`ip_rules` or `virtual_network_rules`. A namespace that set `network_rulesets` without any rule
-now fails the plan: add a rule, set `default_action = "Allow"`, or leave `network_rulesets` unset.
+`ip_rules` or `virtual_network_rules`. On a namespace that exists it stops halfway through the apply, so
+from 5.2.1 the module says so at plan: add a rule, set `default_action = "Allow"`, or leave
+`network_rulesets` unset. To shut a namespace to the internet altogether, set
+`public_network_access_enabled = false` on the namespace and in `network_rulesets`, with
+`default_action = "Allow"`: private endpoints and trusted services still get through.
 
 azurerm 5 also registers no resource providers by default. The subscription needs
 `Microsoft.EventHub` registered; list it in the provider's `resource_providers_to_register`, as the

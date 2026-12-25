@@ -261,6 +261,16 @@ variable "namespaces" {
     error_message = "network_rulesets default_action must be Allow or Deny."
   }
 
+  # The provider refuses this too, but on a namespace that exists it does so halfway through the apply,
+  # when public network access has already changed.
+  validation {
+    condition = alltrue([
+      for n in values(var.namespaces) :
+      n.network_rulesets == null ? true : n.network_rulesets.default_action != "Deny" || length(n.network_rulesets.ip_rules) + length(n.network_rulesets.virtual_network_rules) > 0
+    ])
+    error_message = "network_rulesets default_action Deny needs at least one of ip_rules or virtual_network_rules. To shut a namespace to the internet altogether, set public_network_access_enabled to false on the namespace and in network_rulesets, with default_action Allow."
+  }
+
   # azurerm 5 no longer accepts TLS 1.0 or 1.1 on a namespace; say so here rather than leave a 4.x
   # value to the provider's generic error.
   validation {
